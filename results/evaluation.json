@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "model_signature": "e42c208fa0fb73f23e64c5fbde1437b52abf4b878f296f20205016b32ce64d84",
+  "seed": 42,
+  "relevance_threshold": 4.0,
+  "evaluation_users": 595,
+  "split_sizes": {
+    "train": 70614,
+    "validation": 15111,
+    "test": 15111
+  },
+  "hybrid_alpha": 0.9,
+  "reranking_k": 10
+}

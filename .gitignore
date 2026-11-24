@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+.streamlit/secrets.toml
+/data/*
+!/data/.gitkeep
+/models/*
+!/models/.gitkeep
+*.tmp

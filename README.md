@@ -1,6 +1,6 @@
 # Movie Recommendation Engine (Advanced Version)
 
-A hybrid recommender that uses real MovieLens ratings, genres, and tags. Explore the recommendations for a MovieLens user, take the preference quiz, find similar movies, or inspect the held-out evaluation in Streamlit.
+A hybrid recommender that uses real MovieLens ratings, genres, and tags. Explore recommendations for a MovieLens user, take the preference quiz, find similar movies, or inspect the held-out evaluation in a FastAPI web app.
 
 ## Features
 
@@ -12,9 +12,9 @@ A hybrid recommender that uses real MovieLens ratings, genres, and tags. Explore
 
 ## Stack and data
 
-Python 3.11, Pandas, NumPy, Scikit-learn, Scikit-Surprise, SciPy, Matplotlib, Streamlit, and Jupyter. Pytest runs the automated tests.
+Python 3.12, FastAPI, HTML, CSS, JavaScript, Pandas, NumPy, Scikit-learn, Scikit-Surprise, and SciPy. Matplotlib, Jupyter, and pytest are available in the development environment.
 
-The [MovieLens Latest Small release](https://grouplens.org/datasets/movielens/latest/) from GroupLens Research at the University of Minnesota contains 100,836 ratings and 3,683 tag events across 9,742 movies and 610 users. The engine downloads the official archive into `data/` if it is missing. It loads titles, genres, tags, ratings, and available IMDb and TMDB IDs. The IDs are catalog metadata and require no third-party requests. Release years come from the title suffix when available. This release has no plot overviews. Cite F. Maxwell Harper and Joseph A. Konstan, *The MovieLens Datasets: History and Context* (2015), and follow the dataset terms. [Dataset documentation](https://files.grouplens.org/datasets/movielens/ml-latest-small-README.html)
+The [MovieLens Latest Small release](https://grouplens.org/datasets/movielens/latest/) from GroupLens Research at the University of Minnesota contains 100,836 ratings and 3,683 tag events across 9,742 movies and 610 users. The offline training and evaluation tools download the official archive into `data/` as needed. They load titles, genres, tags, ratings, and available IMDb and TMDB IDs. The IDs are catalog metadata and require no third-party requests. Release years come from the title suffix when available. This release has no plot overviews. Cite F. Maxwell Harper and Joseph A. Konstan, *The MovieLens Datasets: History and Context* (2015). The bundled model includes MovieLens-derived data and is distributed under the [MovieLens terms](models/MOVIELENS-LICENSE.txt), which require GroupLens permission for commercial or revenue-bearing use.
 
 ## Architecture
 
@@ -24,12 +24,13 @@ flowchart LR
     PREP --> C[Genre and tag features]
     PREP --> S[Surprise SVD]
     PREP --> P[Training popularity]
-    C --> H[Hybrid scoring]
-    S --> H
-    P --> H
+    C --> A[Bundled trained model]
+    S --> A
+    P --> A
+    A --> H[Hybrid scoring]
     H --> R[Optional MMR re-ranking]
-    R --> UI[Streamlit recommendations]
-    C --> UI
+    R --> UI[FastAPI and browser interface]
+    A --> UI
     H --> E[Held-out evaluation]
     R --> E
     E --> D[Dashboard and notebook]
@@ -83,13 +84,16 @@ See [all ranking metrics](results/ranking_metrics.csv), [the re-ranking comparis
 ## Project layout
 
 ```text
-app.py                  Streamlit pages and caching
+app.py                  FastAPI routes and cached artifact loading
+public/                 HTML, CSS, and JavaScript
 train.py                Feature fitting, SVD grid search and hybrid tuning
 evaluate.py             Held-out ranking evaluation and charts
-requirements.txt        Pinned dependencies
-.streamlit/config.toml  Dark theme and server settings
+requirements.txt        Pinned Vercel runtime dependencies
+requirements-dev.txt    Local server, tests, and notebook tools
+.python-version         Python 3.12 runtime pin
+vercel.json              Function bundle and duration settings
 data/                   Downloaded archive and extracted MovieLens files
-models/                 Locally generated engine.pkl
+models/                 Bundled engine.pkl and MovieLens terms
 results/                Validation grids, test metrics, charts, and run metadata
 notebooks/evaluation.ipynb
 src/                    Data preparation, models, ranking, and metrics
@@ -98,36 +102,47 @@ tests/                  Real-data and formula checks
 
 ## Run locally
 
-Create a Python 3.11 environment. The dependencies use the Surprise wheel for Python 3.11 and a compatible NumPy version.
+Create a Python 3.12 environment. Use the pinned NumPy 1.26.4 and Surprise 1.1.5 Linux wheels to match the serialized model and Vercel runtime.
 
 ```powershell
-py -3.11 -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-On macOS or Linux, create it with `python3.11 -m venv .venv` and activate it with `source .venv/bin/activate`.
+On macOS or Linux, create it with `python3.12 -m venv .venv` and activate it with `source .venv/bin/activate`.
 
 ```bash
-pip install -r requirements.txt
-python train.py
-python evaluate.py
+pip install -r requirements-dev.txt
 python -m pytest tests/
-streamlit run app.py
+uvicorn app:app --reload
 ```
 
-Open `http://localhost:8501`. The Existing user page is a demonstration with MovieLens IDs and no account or password. Open the notebook with `jupyter notebook notebooks/evaluation.ipynb`, or execute it in place from the project root.
+Open `http://127.0.0.1:8000`. API documentation is available at `/docs`. The Existing user page is a demonstration with MovieLens IDs and no account or password. The server reads the bundled model on its first inference request and reuses it within the process. If Windows Application Control blocks the Surprise extension, use Python 3.12 under WSL 2. [WSL installation guide](https://learn.microsoft.com/windows/wsl/install)
+
+## Refresh the model and evaluation offline
+
+The repository includes the previously trained artifact, evaluation data, and charts. Run training and evaluation together to refresh them. Use only artifacts generated by this project in a trusted environment. The serving API accepts quiz data and uses the bundled pickle file as its model source.
+
+```bash
+python train.py
+python evaluate.py
+```
+
+Open the notebook with `jupyter notebook notebooks/evaluation.ipynb`, or execute it in place from the project root.
 
 ```bash
 jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=300 notebooks/evaluation.ipynb
 ```
 
-If Windows Application Control blocks the Surprise extension at import, run the same commands in a Python 3.11 Linux environment. Debian 12 under WSL 2 also works with this project's pinned dependencies. [WSL installation guide](https://learn.microsoft.com/windows/wsl/install)
+## Deploy to Vercel from GitHub
 
-## Deploy to Streamlit Community Cloud
+1. Commit the project, including `models/engine.pkl`, `models/MOVIELENS-LICENSE.txt`, `public/`, and `results/`, and push the branch to GitHub. Keep the downloaded `data/` folder local.
+2. Import the repository into Vercel. Use the repository root and the **FastAPI** framework preset. Keep the default install and build settings so the builder detects `app.py`, `requirements.txt`, and the Python 3.12 pin. The project requires no environment variables or external asset storage. [FastAPI on Vercel](https://vercel.com/docs/frameworks/backend/fastapi)
+3. Check a Preview deployment. Open the home page, submit an existing-user recommendation request, and verify that the model evaluation page loads its tables and charts.
 
-1. Add this project to a GitHub repository with `app.py` and `requirements.txt` in the repository root. Commit the generated `results/` files and notebook. The MovieLens archive and pickled model are ignored by Git and generated on demand.
-2. In Community Cloud, create an app from that repository and set its main file to `app.py`. Choose **Python 3.11** in **Advanced settings**, then deploy. [Community Cloud deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
-3. On the first visit to a model page, wait while the app downloads and trains. The saved local artifact and Streamlit's shared resource cache serve later interactions. The evaluation page uses saved results and regenerates them if they are missing. If the host replaces the instance and its local files, the next visit initializes again.
+The Python function uses a 60-second request limit and serves the packaged model. Raw ratings files, notebooks, tests, and chart-generation dependencies stay out of the function bundle. The standard Vercel limits are 500 MB uncompressed per Python function and 2 GB of memory on Hobby with Fluid compute. The verified builder uses a smaller optimized bundle and fetches some locked Python wheels when a new worker starts. This startup step depends on package registry availability. Check hosted cold-start latency in the Preview deployment. [Vercel Functions limits](https://vercel.com/docs/functions/limitations)
+
+Vercel's Python builder produced a function of about **236 MB uncompressed** in local verification. Its deferred wheels installed in **33.6 seconds** in a separate cold-start test. With dependencies available, a 30-result re-ranked request took **0.52 seconds** on first use and **0.08 seconds** at the warm median. The server peaked at about **207 MiB RSS** during the inference benchmark. Hosted timings will vary.
 
 ## Limitations and conclusion
 

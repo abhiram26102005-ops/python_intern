@@ -1,233 +1,201 @@
-"""Streamlit interface for the MovieLens recommendation engine."""
+"""FastAPI endpoints for the frozen MovieLens model and held-out results."""
 
+import csv
+import json
 import logging
-from zipfile import BadZipFile
+import pickle
+from functools import cache
+from threading import Lock
+from typing import Annotated, Literal
 
 import pandas as pd
-import streamlit as st
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-from evaluate import CHARTS, RANKING_FILE, RERANKING_FILE, ensure_evaluation
 from src.hybrid_model import METHODS
-from src.utils import MIN_ITEM_RATINGS, RELEVANCE
-from train import MODEL_FILE, load_or_train
+from src.utils import MIN_ITEM_RATINGS, RELEVANCE, RESULTS, ROOT
+from train import MODEL_FILE, MODEL_VERSION
 
-TITLE = "Movie Recommendation Engine (Advanced Version)"
-PAGES = ("Home", "Existing user", "New user quiz", "Similar movies", "Model evaluation")
+PUBLIC = ROOT / "public"
+MODEL_LOCK = Lock()
+LOG = logging.getLogger(__name__)
+
+Method = Literal["Content-based", "Collaborative", "Hybrid"]
+Limit = Annotated[int, Query(ge=1, le=30)]
+Metric = Literal["precision", "recall", "ndcg", "map"]
+
+app = FastAPI(title="MovieLens Explorer")
+app.mount("/assets", StaticFiles(directory=PUBLIC / "assets"), name="assets")
 
 
-@st.cache_resource(show_spinner=False)
+class Rating(BaseModel):
+    movie_id: Annotated[int, Field(gt=0)]
+    rating: Annotated[float, Field(ge=0.5, le=5, multiple_of=0.5)]
+
+
+class Quiz(BaseModel):
+    genres: list[str] = Field(default_factory=list, max_length=20)
+    ratings: list[Rating] = Field(default_factory=list, max_length=5)
+    limit: int = Field(default=10, ge=1, le=30)
+    diversify: bool = False
+
+
+@cache
+def read_artifact():
+    """Load the trusted training output bundled with this release."""
+    with MODEL_FILE.open("rb") as handle:
+        run = pickle.load(handle)
+    if run.version != MODEL_VERSION:
+        raise ValueError("The bundled model version does not match the code.")
+    return run
+
+
 def get_run():
-    return load_or_train()
+    # Serialize the first read when multiple requests reach a cold worker.
+    with MODEL_LOCK:
+        try:
+            return read_artifact()
+        except (OSError, EOFError, pickle.UnpicklingError, AttributeError, ImportError, ValueError) as error:
+            LOG.exception("Could not load pretrained MovieLens model")
+            raise HTTPException(503, "The pretrained model is unavailable.") from error
 
 
-@st.cache_data(show_spinner=False)
-def get_evaluation(signature, _run):
-    report = ensure_evaluation(_run)
-    return report, pd.read_csv(RANKING_FILE), pd.read_csv(RERANKING_FILE)
-
-
-def navigate(page):
-    st.session_state["page"] = page
-
-
-def home():
-    st.title(TITLE)
-    st.markdown(
-        "Discover movies through your tastes and the views of MovieLens raters. "
-        "The hybrid model combines genre and tag similarity with ratings predicted by SVD."
-    )
-    existing, new = st.columns(2)
-    with existing:
-        with st.container(border=True):
-            st.subheader("Try a MovieLens profile")
-            st.write("Compare all three models using a MovieLens profile.")
-            st.button("Explore existing users", type="primary", on_click=navigate, args=(PAGES[1],))
-    with new:
-        with st.container(border=True):
-            st.subheader("Find movies for your taste")
-            st.write("Choose genres and rate movies you have seen.")
-            st.button("Take the preference quiz", on_click=navigate, args=(PAGES[2],))
-
-
-def display_movie(movie, title, score, reasons, *, score_label="Recommendation score"):
-    metadata = []
-    if pd.notna(movie["year"]):
-        metadata.append(str(movie["year"]))
-    metadata.extend(movie["genres"])
-    with st.container(border=True):
-        st.markdown("**" + title + "**")
-        st.caption(" · ".join(metadata) if metadata else "Catalog metadata unavailable")
-        st.markdown(f"`{score:.3f}`  {score_label}")
-        with st.expander("Why recommended?"):
-            for reason in reasons:
-                st.write(reason)
-
-
-def render_recommendations(engine, results, comparison, diversify):
-    st.subheader("Personalized recommendations")
-    if not results:
-        st.info("There are no eligible movies for these preferences.")
-        return
-    if diversify:
-        with st.expander("Compare before and after re-ranking"):
-            frame = pd.DataFrame.from_dict(comparison, orient="index").rename(columns={
-                "mean_score": "Mean model score",
-                "diversity": "Diversity",
-                "genre_coverage": "Genres",
-                "novelty_bits": "Novelty (bits)",
-            })
-            st.dataframe(frame.style.format({"Genres": "{:d}"}, precision=3), width="stretch")
-    for result in results:
-        movie = engine.catalog.loc[result["movie_id"]]
-        display_movie(movie, movie["title"], result["score"], result["explanations"])
-
-
-def existing_user(engine):
-    st.title("Existing user")
-    st.write("Select a MovieLens test user to explore recommendations based on their training ratings.")
-    user_id = st.selectbox("MovieLens user ID", sorted(engine.validation_history), index=None)
-    left, right = st.columns([2, 1])
-    method = left.selectbox("Recommendation model", METHODS, index=METHODS.index("Hybrid"))
-    limit = right.slider("Number of movies", 5, 30, 10)
-    diversify = st.toggle("Diversify the list", key="existing_diversity")
-    if user_id is None:
-        return
-    ratings = engine.history[user_id]
-    liked = sum(value >= RELEVANCE for value in ratings.values())
-    st.caption(f"{len(ratings):,} training ratings · {liked:,} liked movies")
-    results, comparison = engine.recommend(
-        user_id=user_id, method=method, limit=limit, diversify=diversify
-    )
-    render_recommendations(engine, results, comparison, diversify)
-
-
-def new_user(engine):
-    st.title("New user preference quiz")
-    st.write("Choose favorite genres, rate movies you know, or combine both.")
-    genres = st.multiselect("Favorite genres", engine.content.genres.classes_.tolist())
-    titles = engine.catalog["title"].to_dict()
-    selected = st.multiselect(
-        "Movies you have seen", list(titles), format_func=titles.__getitem__, max_selections=5
-    )
-    ratings = {
-        movie_id: st.slider(
-            f"Your rating for {titles[movie_id]}", 0.5, 5.0, 4.0, 0.5, key=f"rating_{movie_id}"
-        )
-        for movie_id in selected
+def movie_details(engine, movie_id):
+    if movie_id not in engine.content.indices:
+        raise HTTPException(404, "This movie ID is not in MovieLens.")
+    movie = engine.catalog.loc[movie_id]
+    return {
+        "movie_id": movie_id,
+        "title": movie["title"],
+        "year": int(movie["year"]) if pd.notna(movie["year"]) else None,
+        "genres": list(movie["genres"]),
     }
-    left, right = st.columns(2)
-    limit = left.slider("Number of movies", 5, 30, 10, key="quiz_limit")
-    diversify = right.toggle("Diversify the list", key="quiz_diversity")
-    submitted = st.button("Generate recommendations", type="primary")
-    if submitted or st.session_state.get("quiz_submitted", False):
-        st.session_state["quiz_submitted"] = True
-        results, comparison = engine.recommend(
-            genres=genres, ratings=ratings, method="Quiz", limit=limit, diversify=diversify
-        )
-        render_recommendations(engine, results, comparison, diversify)
 
 
-def similar_movies(engine):
-    st.title("Similar movies")
-    st.write("Search the catalog for a movie to find titles with similar genres or tags.")
-    titles = engine.catalog["title"].to_dict()
-    movie_id = st.selectbox(
-        "Search movie titles", list(titles), index=None, format_func=titles.__getitem__
+def recommendations(engine, diversify, **preferences):
+    items, comparison = engine.recommend(diversify=diversify, **preferences)
+    return {
+        "items": [{**movie_details(engine, item["movie_id"]), **item} for item in items],
+        "comparison": comparison if diversify else None,
+    }
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return FileResponse(PUBLIC / "index.html")
+
+
+@app.get("/api/options")
+def options():
+    engine = get_run().engine
+    return {
+        "user_ids": sorted(engine.validation_history),
+        "genres": engine.content.genres.classes_.tolist(),
+        "methods": METHODS,
+    }
+
+
+@app.get("/api/movies")
+def search_movies(q: Annotated[str, Query(min_length=1, max_length=120)]):
+    engine = get_run().engine
+    query = q.strip().casefold()
+    if not query:
+        return []
+    titles = engine.catalog["title"]
+    folded = titles.str.casefold()
+    matches = folded.str.contains(query, regex=False)
+    prefixes = folded.str.startswith(query)
+    results = pd.concat([titles[prefixes], titles[matches & ~prefixes]]).head(15)
+    return [{"movie_id": int(movie_id), "title": title} for movie_id, title in results.items()]
+
+
+@app.get("/api/users/{user_id}/recommendations")
+def user_recommendations(user_id: int, method: Method = "Hybrid", limit: Limit = 10, diversify: bool = False):
+    engine = get_run().engine
+    if user_id not in engine.validation_history:
+        raise HTTPException(404, "Choose a MovieLens test user.")
+    ratings = engine.history[user_id]
+    response = recommendations(engine, diversify, user_id=user_id, method=method, limit=limit)
+    response["profile"] = {
+        "rating_count": len(ratings),
+        "liked_count": sum(rating >= RELEVANCE for rating in ratings.values()),
+    }
+    return response
+
+
+@app.post("/api/quiz")
+def quiz_recommendations(quiz: Quiz):
+    engine = get_run().engine
+    if set(quiz.genres).difference(engine.content.genres.classes_):
+        raise HTTPException(422, "Choose genres listed in the quiz.")
+    ratings = {rating.movie_id: rating.rating for rating in quiz.ratings}
+    if len(ratings) != len(quiz.ratings) or set(ratings).difference(engine.content.indices):
+        raise HTTPException(422, "Rate up to five different movies from the catalog.")
+    return recommendations(
+        engine, quiz.diversify, ratings=ratings, genres=quiz.genres, method="Quiz", limit=quiz.limit
     )
-    limit = st.slider("Number of similar movies", 5, 30, 10)
-    if movie_id is None:
-        return
-    source = engine.catalog.loc[movie_id]
-    count = engine.popularity.counts[engine.content.indices[movie_id]]
-    if count < MIN_ITEM_RATINGS:
-        st.caption(f"This movie has {count} training ratings. Similarity uses catalog features.")
-    results = engine.content.similar(movie_id, limit)
-    if not results:
-        st.info("This movie has no usable genre or tag matches in the catalog.")
-    for similar_id, score in results:
-        movie = engine.catalog.loc[similar_id]
+
+
+@app.get("/api/movies/{movie_id}/similar")
+def similar_movies(movie_id: int, limit: Limit = 10):
+    engine = get_run().engine
+    source = movie_details(engine, movie_id)
+    training_ratings = int(engine.popularity.counts[engine.content.indices[movie_id]])
+    source_tags = engine.catalog.loc[movie_id, "tags"]
+    items = []
+    for similar_id, score in engine.content.similar(movie_id, limit):
+        movie = movie_details(engine, similar_id)
         genres = sorted(set(movie["genres"]) & set(source["genres"]))
-        tags = engine.content.matching_tags(movie["tags"], source["tags"])
-        reasons = [f"Cosine similarity between the two feature vectors is {score:.3f}."]
+        tags = engine.content.matching_tags(engine.catalog.loc[similar_id, "tags"], source_tags)
+        explanations = [f"Cosine similarity between the two feature vectors is {score:.3f}."]
         if genres:
-            reasons.append(f"Shared genres ({', '.join(genres)}).")
+            explanations.append(f"Shared genres ({', '.join(genres)}).")
         if tags:
-            reasons.append(f"Shared tags ({', '.join(tags[:4])}).")
-        display_movie(movie, movie["title"], score, reasons, score_label="Cosine similarity")
+            explanations.append(f"Shared tags ({', '.join(tags[:4])}).")
+        items.append({**movie, "score": score, "explanations": explanations})
+    return {
+        "source": source,
+        "training_ratings": training_ratings,
+        "cold_item": training_ratings < MIN_ITEM_RATINGS,
+        "items": items,
+    }
 
 
-def evaluation_dashboard(run):
-    st.title("Model evaluation")
-    with st.spinner("Loading held-out results…"):
-        report, ranking, reranking = get_evaluation(run.signature, run)
-    columns = st.columns(3)
-    columns[0].metric("Test users", report["evaluation_users"])
-    columns[1].metric("Minimum relevant rating", f"{report['relevance_threshold']:g} / 5")
-    columns[2].metric("Collaborative weight", f"{report['hybrid_alpha']:.0%}")
-    st.caption(
-        "All models use the same users and full-catalog candidates after excluding training and validation movies."
-    )
-    st.subheader("Ranking metrics")
-    st.dataframe(ranking.style.format({metric: "{:.4f}" for metric in CHARTS}), hide_index=True)
-    tabs = st.tabs(list(CHARTS))
-    for tab, metric in zip(tabs, CHARTS):
-        with tab:
-            st.image(str(CHARTS[metric]), width="stretch")
-    with st.expander("What the metrics measure"):
-        st.markdown(
-            "- **Precision@K** measures the fraction of the first K movies that were relevant.\n"
-            "- **Recall@K** measures the fraction of a user's relevant test movies found in the first K.\n"
-            "- **nDCG@K** gives more credit for relevant movies that appear earlier.\n"
-            "- **MAP@K** averages precision at the ranks where relevant movies appear across users."
-        )
-    st.subheader(f"Hybrid re-ranking at {report['reranking_k']}")
-    st.dataframe(reranking.style.format(precision=4), hide_index=True)
-    st.caption(
-        "Diversity is mean pairwise cosine distance. Genre coverage counts distinct genres per list. "
-        "Novelty is mean training-based self-information in bits. Mean score uses the original hybrid scores."
-    )
+def metric_rows(filename, label):
+    with (RESULTS / filename).open(encoding="utf-8", newline="") as handle:
+        return [
+            {key: value if key == label else int(value) if key == "k" else float(value)
+             for key, value in row.items()}
+            for row in csv.DictReader(handle)
+        ]
 
 
-def main():
-    st.set_page_config(page_title=TITLE, page_icon="🎬", layout="wide")
-    st.html("""
-        <style>
-            button[data-testid="stBaseButton-primary"] { color: #10131B; }
-            @media (max-width: 640px) {
-                [data-testid="stMainBlockContainer"] { padding-top: 4.5rem; }
-                [data-testid="stMainBlockContainer"] h1 { font-size: 2rem; }
-            }
-        </style>
-    """)
-    with st.sidebar:
-        st.markdown("### MovieLens Explorer")
-        page = st.radio("Explore", PAGES, key="page", label_visibility="collapsed")
-        st.divider()
-        st.caption("MovieLens Latest Small · GroupLens")
-    if page == "Home":
-        home()
-        return
+@cache
+def read_evaluation(signature):
+    report = json.loads((RESULTS / "evaluation.json").read_text(encoding="utf-8"))
+    if report["model_signature"] != signature:
+        raise ValueError("Saved evaluation belongs to a different model.")
+    return {
+        "summary": report,
+        "ranking": metric_rows("ranking_metrics.csv", "model"),
+        "reranking": metric_rows("reranking_metrics.csv", "variant"),
+    }
+
+
+@app.get("/api/evaluation")
+def evaluation():
     try:
-        message = "Loading the recommendation engine…" if MODEL_FILE.exists() else (
-            "Downloading MovieLens and tuning models on first run. This can take a few minutes."
-        )
-        with st.spinner(message):
-            run = get_run()
-        if page == "Model evaluation":
-            evaluation_dashboard(run)
-        else:
-            render = {
-                "Existing user": existing_user,
-                "New user quiz": new_user,
-                "Similar movies": similar_movies,
-            }
-            render[page](run.engine)
-    except (OSError, ValueError, BadZipFile):
-        logging.exception("MovieLens application initialization failed")
-        st.error("MovieLens initialization failed. Check the server logs and retry.")
-        if st.button("Retry initialization"):
-            st.rerun()
+        return read_evaluation(get_run().signature)
+    except (OSError, ValueError, KeyError) as error:
+        LOG.exception("Could not load saved MovieLens evaluation")
+        raise HTTPException(503, "Saved evaluation results are unavailable.") from error
 
 
-if __name__ == "__main__":
-    main()
+@app.get("/charts/{metric}.png", include_in_schema=False)
+def evaluation_chart(metric: Metric):
+    path = RESULTS / f"{metric}_comparison.png"
+    if not path.is_file():
+        raise HTTPException(404, "This evaluation chart is unavailable.")
+    return FileResponse(path, media_type="image/png")

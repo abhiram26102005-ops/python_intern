@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "app.py": {
+      "maxDuration": 60,
+      "includeFiles": "{models/engine.pkl,models/MOVIELENS-LICENSE.txt,public/**,results/**}",
+      "excludeFiles": "{.venv/**,.git/**,.pytest_cache/**,data/**,notebooks/**,tests/**,evaluate.py,requirements-dev.txt}"
+    }
+  }
+}

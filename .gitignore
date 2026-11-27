@@ -2,9 +2,11 @@
 __pycache__/
 .pytest_cache/
 .ipynb_checkpoints/
-.streamlit/secrets.toml
+.vercel/
 /data/*
 !/data/.gitkeep
 /models/*
 !/models/.gitkeep
+!/models/engine.pkl
+!/models/MOVIELENS-LICENSE.txt
 *.tmp

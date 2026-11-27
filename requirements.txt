@@ -3,11 +3,6 @@ pandas==2.2.3
 scipy==1.15.3
 scikit-learn==1.6.1
 scikit-surprise==1.1.5
-streamlit==1.52.2
-pyarrow==20.0.0
-matplotlib==3.10.3
-jupyter==1.1.1
-nbconvert==7.16.6
-ipykernel==6.30.1
-pytest==8.4.2
+fastapi==0.165.0
+pydantic==2.14.4
 certifi==2026.11.20

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10131b">
+  <meta name="description" content="Explore personalized MovieLens recommendations and compare the models behind them.">
+  <title>MovieLens Explorer</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#home"><span class="brand-mark" aria-hidden="true">M</span> MovieLens Explorer</a>
+    <nav aria-label="Main navigation">
+      <a href="#home">Home</a>
+      <a href="#existing">Existing user</a>
+      <a href="#quiz">New user quiz</a>
+      <a href="#similar">Similar movies</a>
+      <a href="#evaluation">Model evaluation</a>
+    </nav>
+    <a class="attribution" href="https://grouplens.org/datasets/movielens/latest/">MovieLens Latest Small · GroupLens</a>
+  </aside>
+
+  <main>
+    <section id="home" class="view">
+      <header class="hero">
+        <h1 tabindex="-1">Movie Recommendation Engine <span>(Advanced Version)</span></h1>
+        <p>Find movies through your tastes and the ratings of the MovieLens community. Explore how genres, tags, and predicted ratings shape each recommendation.</p>
+      </header>
+      <div class="home-grid">
+        <article class="panel">
+          <h2>Try a MovieLens profile</h2>
+          <p>Compare three models using a MovieLens user’s rating history.</p>
+          <a class="button primary" href="#existing">Explore existing users</a>
+        </article>
+        <article class="panel">
+          <h2>Find movies for your taste</h2>
+          <p>Choose favorite genres and optionally rate movies you have seen.</p>
+          <a class="button" href="#quiz">Take the preference quiz</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="existing" class="view" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Existing user</h1>
+        <p>Choose a MovieLens test user to explore their personalized recommendations.</p>
+      </header>
+      <form id="existing-form" class="panel controls">
+        <label>MovieLens user ID <select name="user" id="user-options" required><option value="">Choose a user</option></select></label>
+        <label>Recommendation model <select name="method" id="method-options" required></select></label>
+        <label>Number of movies <input name="limit" type="number" min="5" max="30" value="10" required></label>
+        <label class="check"><input name="diversify" type="checkbox"> Diversify the list</label>
+        <button class="primary" type="submit">Show recommendations</button>
+        <p id="existing-form-status" class="status wide" role="status"></p>
+      </form>
+      <div class="results" id="existing-results" aria-live="polite"></div>
+    </section>
+
+    <section id="quiz" class="view" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">New user preference quiz</h1>
+        <p>Start with favorite genres, rate up to five movies, or explore popular titles.</p>
+      </header>
+      <form id="quiz-form" class="panel controls">
+        <fieldset class="wide">
+          <legend>Favorite genres</legend>
+          <div id="genre-options" class="chips"></div>
+        </fieldset>
+        <div class="wide movie-search">
+          <label for="quiz-search">Find movies to rate</label>
+          <input id="quiz-search" type="search" autocomplete="off" placeholder="Search a movie title" aria-controls="quiz-matches">
+          <ul class="matches" id="quiz-matches" aria-label="Matching movies"></ul>
+          <p class="status search-status" role="status"></p>
+          <div class="rated-movies" id="rated-movies"></div>
+        </div>
+        <label>Number of movies <input name="limit" type="number" min="5" max="30" value="10" required></label>
+        <label class="check"><input name="diversify" type="checkbox"> Diversify the list</label>
+        <button class="primary" type="submit">Generate recommendations</button>
+        <p id="quiz-form-status" class="status wide" role="status"></p>
+      </form>
+      <div class="results" id="quiz-results" aria-live="polite"></div>
+    </section>
+
+    <section id="similar" class="view" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Similar movies</h1>
+        <p>Find nearby titles in the catalog using genre and tag similarity.</p>
+      </header>
+      <form id="similar-form" class="panel controls">
+        <div class="wide movie-search">
+          <label for="similar-search">Search movie titles</label>
+          <input id="similar-search" type="search" autocomplete="off" placeholder="Search a movie title" aria-controls="similar-matches">
+          <ul class="matches" id="similar-matches" aria-label="Matching movies"></ul>
+          <p class="status search-status" role="status"></p>
+        </div>
+        <label>Number of similar movies <input name="limit" type="number" min="5" max="30" value="10" required></label>
+        <button class="primary" type="submit">Find similar movies</button>
+        <p id="similar-form-status" class="status wide" role="status"></p>
+      </form>
+      <div class="results" id="similar-results" aria-live="polite"></div>
+    </section>
+
+    <section id="evaluation" class="view" hidden>
+      <header class="page-heading">
+        <h1 tabindex="-1">Model evaluation</h1>
+        <p>Three models ranked the same full-catalog candidates against held-out ratings.</p>
+      </header>
+      <div id="evaluation-status" class="status" role="status"></div>
+      <div id="evaluation-content" hidden>
+        <div id="evaluation-summary" class="stats"></div>
+        <section class="panel evaluation-panel">
+          <h2>Ranking metrics</h2>
+          <div id="ranking-table" class="table-scroll"></div>
+          <div id="chart-controls" class="chart-controls" aria-label="Comparison charts"></div>
+          <img id="evaluation-chart" width="1080" height="570" alt="">
+          <details>
+            <summary>What the metrics measure</summary>
+            <dl class="metric-guide">
+              <dt>Precision@K</dt><dd>Fraction of the first K recommendations that were relevant.</dd>
+              <dt>Recall@K</dt><dd>Fraction of a user’s relevant test movies found in the first K recommendations.</dd>
+              <dt>nDCG@K</dt><dd>Rewards rankings where relevant movies appear earlier.</dd>
+              <dt>MAP@K</dt><dd>Averages precision at the ranks where relevant movies appear across users.</dd>
+            </dl>
+          </details>
+        </section>
+        <section class="panel evaluation-panel">
+          <h2 id="reranking-heading">Hybrid re-ranking</h2>
+          <div id="reranking-table" class="table-scroll"></div>
+          <p class="muted">Diversity is mean pairwise cosine distance. Genre coverage counts distinct genres per list. Novelty is mean training-based self-information in bits. Mean score uses the original hybrid scores.</p>
+        </section>
+      </div>
+    </section>
+    <noscript><p class="status">Enable JavaScript to explore recommendations and evaluation results.</p></noscript>
+  </main>
+</body>
+</html>
